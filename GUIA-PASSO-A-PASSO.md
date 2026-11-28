@@ -1,0 +1,65 @@
+# Guia: do seu computador ao ar (GitHub, Neon, Cloudflare)
+
+## 0. Instalar as ferramentas (uma vez)
+- Git: git-scm.com/downloads. Node.js (versão LTS): nodejs.org.
+- Confirme num terminal: `node -v` e `git --version`.
+- Crie contas gratuitas em: github.com, neon.com e dash.cloudflare.com.
+
+## 1. Pôr o projeto no computador
+1. Extraia o zip numa pasta, por exemplo `C:\projetos\custom-system`.
+2. Abra o terminal nessa pasta: `cd C:\projetos\custom-system`
+3. Instale as dependências: `npm install`
+
+## 2. Enviar para o GitHub
+1. No GitHub: New repository, nome `custom-system`, **Private**, sem README.
+2. No terminal (troque SEU_USUARIO):
+```
+git config --global user.name "O seu nome"
+git config --global user.email "o-seu-email@exemplo.com"
+git init
+git branch -M main
+git add .
+git commit -m "Primeira versao"
+git remote add origin https://github.com/SEU_USUARIO/custom-system.git
+git push -u origin main
+```
+3. Se pedir login, entre pelo navegador. O ficheiro `.dev.vars` (com segredos) nunca é enviado: está no `.gitignore`.
+
+## 3. Criar a base de dados no Neon
+1. neon.com > Create project. Escolha a região mais próxima de Moçambique disponível (normalmente Europa).
+2. No painel do projeto, clique em **Connect** e copie a connection string. Ela termina com `?sslmode=require`.
+3. Abra **SQL Editor**, cole todo o conteúdo de `db/schema.sql` e clique Run.
+4. Para a apresentação com dados de demonstração: cole e execute também `db/seed.sql`.
+   - Dono: `admin` / `Dono12345`. Vendedor: `vendedor` / `Vend12345`.
+5. Para uso real (sem demonstração): execute só o `schema.sql`. No primeiro acesso ao site aparece o ecrã para criar o dono.
+
+## 4. Testar no computador
+1. `copy .dev.vars.example .dev.vars` (Mac/Linux: `cp`).
+2. Abra `.dev.vars` e cole a sua connection string em `DATABASE_URL=`.
+3. `npm run dev` e abra http://localhost:8787
+4. No telemóvel (mesma rede Wi-Fi): http://IP-DO-COMPUTADOR:8787
+
+## 5. Publicar na Cloudflare
+1. dash.cloudflare.com > Workers & Pages > Create > **Import a repository** (GitHub). Autorize e escolha `custom-system`.
+2. Nome do projeto: `custom-system`. Build command: vazio. Deploy command: `npx wrangler deploy`. Clique Save and Deploy.
+3. O primeiro deploy sobe o site, mas ainda sem base de dados.
+
+## 6. Ligar a Cloudflare ao Neon
+1. No Worker: **Settings > Variables and Secrets > Add**.
+2. Tipo **Secret**, nome `DATABASE_URL`, valor: a connection string do Neon. Deploy.
+3. Abra o endereço `https://custom-system.SUA-CONTA.workers.dev`. Se aparecer "Erro interno", espere um minuto e faça outro deploy (Deployments > retry, ou um novo `git push`).
+
+## 7. Instalar no telemóvel
+- Android (Chrome): abra o endereço, menu ⋮ > Instalar aplicação.
+- iPhone (Safari): botão Partilhar > Adicionar ao ecrã principal.
+
+## 8. Atualizações
+Altere os ficheiros e envie: `git add .` , `git commit -m "mensagem"` , `git push`. A Cloudflare publica sozinha.
+
+## 9. Antes de entregar a um cliente real
+- Limpar os dados de demonstração, no SQL Editor do Neon:
+```
+truncate sale_return_items, sale_returns, sale_items, sales, clients, products, bonus_tiers, images, audit_log, sessions, login_attempts, users, settings restart identity cascade;
+```
+- Abra o site: aparece o ecrã de configuração para criar o dono real.
+- Crie a conta Cloudflare e o Neon em nome da cliente, ou mantenha-os consigo e cobre a manutenção.

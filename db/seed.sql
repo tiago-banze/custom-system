@@ -1,0 +1,36 @@
+-- Dados de DEMONSTRAÇÃO. Executar depois de schema.sql, só para apresentar o sistema.
+-- Acessos: admin / Dono12345 (dono)  e  vendedor / Vend12345 (vendedor). Mude ou apague antes de uso real.
+begin;
+insert into settings(company,phone,address,nuit) values('Caldo','+258 84 000 0000','Av. 25 de Setembro, Maputo','400000001');
+insert into users(name,username,pass_hash,role) values('Carlos Mondlane','admin','pbkdf2$100000$d0b82171a3fb4556017bdc1a52f83a8e$d3fcd8a35afe6a33f86be1edfad4f7efefdb7a9c49eda263bc6541fc49ce096d','dono'),('Ana Sitoe','vendedor','pbkdf2$100000$9f221f21dc475b6165b742faff84f320$980067459e7f17c3e9a6b50678e02d0e2533498886396c51f024436a8497d1c1','vendedor');
+insert into products(code,name,price) values('CG01','Caldo de galinha',850),('CC02','Caldo de carne',850),('CK03','Caldo de camarão',920),('CL04','Caldo de legumes',800),('CP05','Caldo picante',880);
+insert into clients(code,name,phone,nuit) values('C001','Mercearia Boa Vista','84 123 4567','400123456'),('C002','Cantina do Zé','82 765 4321',''),('C003','Distribuidora Maputo Sul','82 765 0000','400765432');
+insert into bonus_tiers(min_qty,pct) values(2,2),(10,3),(20,5);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(2,1,2,2550,51.0,0,2550,date_trunc('day', now()) - interval '9 days' + interval '10 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(1,1,'Caldo de galinha',3,850);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(1,2,3,13400,402.0,0,13400,date_trunc('day', now()) - interval '8 days' + interval '15 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(2,2,'Caldo de carne',12,850);
+insert into sale_items(sale_id,product_id,name,qty,price) values(2,4,'Caldo de legumes',4,800);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(2,null,0,1840,0.0,0,1840,date_trunc('day', now()) - interval '7 days' + interval '9 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(3,3,'Caldo de camarão',2,920);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(2,3,5,25680,1284.0,0,25680,date_trunc('day', now()) - interval '6 days' + interval '11 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(4,1,'Caldo de galinha',24,850);
+insert into sale_items(sale_id,product_id,name,qty,price) values(4,5,'Caldo picante',6,880);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(1,1,2,2620,52.4,0,2620,date_trunc('day', now()) - interval '5 days' + interval '16 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(5,2,'Caldo de carne',2,850);
+insert into sale_items(sale_id,product_id,name,qty,price) values(5,3,'Caldo de camarão',1,920);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(2,2,3,8000,240.0,0,8000,date_trunc('day', now()) - interval '4 days' + interval '10 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(6,4,'Caldo de legumes',10,800);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(2,1,3,8650,259.5,103.4,8546.6,date_trunc('day', now()) - interval '2 days' + interval '14 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(7,1,'Caldo de galinha',5,850);
+insert into sale_items(sale_id,product_id,name,qty,price) values(7,5,'Caldo picante',5,880);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(1,3,3,9560,286.8,0,9560,date_trunc('day', now()) - interval '1 days' + interval '9 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(8,2,'Caldo de carne',8,850);
+insert into sale_items(sale_id,product_id,name,qty,price) values(8,3,'Caldo de camarão',3,920);
+insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(2,null,0,2580,0.0,0,2580,date_trunc('day', now()) - interval '0 days' + interval '10 hours');
+insert into sale_items(sale_id,product_id,name,qty,price) values(9,5,'Caldo picante',1,880);
+insert into sale_items(sale_id,product_id,name,qty,price) values(9,1,'Caldo de galinha',2,850);
+insert into sale_returns(sale_id,user_id,value,bonus_reversed,created_at) values(4,1,1700,85.0,date_trunc('day', now()) - interval '5 days' + interval '12 hours');
+insert into sale_return_items(return_id,sale_item_id,qty) values(1,5,2);
+insert into audit_log(user_id,text) values(1,'Sistema configurado (dados de demonstração)'),(1,'Devolução na venda n.º 4: 1700 MT');
+commit;

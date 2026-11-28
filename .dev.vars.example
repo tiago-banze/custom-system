@@ -1,0 +1,2 @@
+# Copie para .dev.vars (nunca vai para o GitHub)
+DATABASE_URL=postgresql://USUARIO:SENHA@ep-xxxx.neon.tech/neondb?sslmode=require
