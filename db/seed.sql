@@ -1,10 +1,10 @@
--- Dados de DEMONSTRAÇÃO. Executar depois de schema.sql, só para apresentar o sistema.
--- Acessos: admin / Dono12345 (dono)  e  vendedor / Vend12345 (vendedor). Mude ou apague antes de uso real.
+-- Dados de DEMONSTRAÇÃO. Executar depois de schema.sql, só numa base nova, para apresentar o sistema.
+-- Acessos: admin / Dono12345 (dono), vendedor / Vend12345 (membro), cliente / Cliente123 (cliente). Apague antes de uso real.
 begin;
-insert into settings(company,phone,address,nuit) values('Caldo','+258 84 000 0000','Av. 25 de Setembro, Maputo','400000001');
-insert into users(name,username,pass_hash,role) values('Carlos Mondlane','admin','pbkdf2$100000$d0b82171a3fb4556017bdc1a52f83a8e$d3fcd8a35afe6a33f86be1edfad4f7efefdb7a9c49eda263bc6541fc49ce096d','dono'),('Ana Sitoe','vendedor','pbkdf2$100000$9f221f21dc475b6165b742faff84f320$980067459e7f17c3e9a6b50678e02d0e2533498886396c51f024436a8497d1c1','vendedor');
+insert into settings(company,phone,address,nuit,ref_pct,ref_first) values('Caldo','+258 84 000 0000','Av. 25 de Setembro, Maputo','400000001',2,100);
+insert into clients(code,name,phone,nuit,address,referrer_id,ref_code) values('C001','Mercearia Boa Vista','84 123 4567','400123456','Rua do Mercado 12, Maputo',null,'BOAVISTA'),('C002','Cantina do Zé','82 765 4321','','Av. Mao Tse Tung 80, Maputo',1,'CANTINA2'),('C003','Distribuidora Maputo Sul','82 765 0000','400765432','EN1, Matola',1,'MAPUTOSU');
+insert into users(name,username,pass_hash,role,permissions,client_id) values('Carlos Mondlane','admin','pbkdf2$100000$7989ca429e7725e0d50e65d7c4c3c3d1$8ba708d233dadf26e424c9786402fdd82956ba187cf6aae89767c195460cc9d5','dono','{}',null),('Ana Sitoe','vendedor','pbkdf2$100000$425b967fc67d9b9ed02a5b856b43996b$fdd57fa98207e75698e1ad51852c96038ca177ef3337b3b5303d051da5d8763d','vendedor','{relatorios}',null),('Mercearia Boa Vista','cliente','pbkdf2$100000$ed4c902989a24f041fc9ed8cef8ec555$821b13e2b32c3ddb50321d0614c969a7b3842a92e8ff3bc23202061d2a118b54','cliente','{}',1);
 insert into products(code,name,price) values('CG01','Caldo de galinha',850),('CC02','Caldo de carne',850),('CK03','Caldo de camarão',920),('CL04','Caldo de legumes',800),('CP05','Caldo picante',880);
-insert into clients(code,name,phone,nuit) values('C001','Mercearia Boa Vista','84 123 4567','400123456'),('C002','Cantina do Zé','82 765 4321',''),('C003','Distribuidora Maputo Sul','82 765 0000','400765432');
 insert into bonus_tiers(min_qty,pct) values(2,2),(10,3),(20,5);
 insert into sales(user_id,client_id,pct,sub,bonus,used,total,created_at) values(2,1,2,2550,51.0,0,2550,date_trunc('day', now()) - interval '9 days' + interval '10 hours');
 insert into sale_items(sale_id,product_id,name,qty,price) values(1,1,'Caldo de galinha',3,850);
@@ -32,5 +32,8 @@ insert into sale_items(sale_id,product_id,name,qty,price) values(9,5,'Caldo pica
 insert into sale_items(sale_id,product_id,name,qty,price) values(9,1,'Caldo de galinha',2,850);
 insert into sale_returns(sale_id,user_id,value,bonus_reversed,created_at) values(4,1,1700,85.0,date_trunc('day', now()) - interval '5 days' + interval '12 hours');
 insert into sale_return_items(return_id,sale_item_id,qty) values(1,5,2);
+insert into bonus_events(client_id,sale_id,kind,amount) values(1,2,'indicacao',268.0),(1,2,'primeira',100),(1,4,'indicacao',513.6),(1,4,'primeira',100),(1,6,'indicacao',160.0),(1,8,'indicacao',191.2),(1,4,'ajuste',-34.0);
+insert into orders(client_id,created_by,address,note,created_at) values(1,3,'Rua do Mercado 12, Maputo','Entregar de manhã',now() - interval '3 hours'),(2,2,'Av. Mao Tse Tung 80, Maputo','',now() - interval '1 hour');
+insert into order_items(order_id,product_id,name,qty,price) values(1,1,'Caldo de galinha',6,850),(1,2,'Caldo de carne',4,850),(2,5,'Caldo picante',3,880);
 insert into audit_log(user_id,text) values(1,'Sistema configurado (dados de demonstração)'),(1,'Devolução na venda n.º 4: 1700 MT');
 commit;

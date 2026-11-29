@@ -53,9 +53,9 @@ async function tx(pool, fn) {
 }
 
 /* ---------- regras de negócio (sempre no servidor) ---------- */
-const BAL = `select coalesce(sum(s.bonus - coalesce(rb.v,0) - s.used),0)::float8 bal
-  from sales s left join (select sale_id, sum(bonus_reversed) v from sale_returns group by sale_id) rb on rb.sale_id = s.id
-  where s.status = 'ativa' and s.client_id = $1`;
+const BAL = `select (coalesce((select sum(s.bonus - coalesce(rb.v,0) - s.used) from sales s
+  left join (select sale_id, sum(bonus_reversed) v from sale_returns group by sale_id) rb on rb.sale_id = s.id
+  where s.status = 'ativa' and s.client_id = $1),0) + coalesce((select sum(amount) from bonus_events where client_id = $1),0))::float8 bal`;
 async function periodStart(t, mode) {
   if (mode === 'venda') return null;
   return (await t("select (date_trunc($1, now() at time zone 'Africa/Maputo') at time zone 'Africa/Maputo') as t", [mode === 'mes' ? 'month' : 'year']))[0].t;
@@ -71,6 +71,56 @@ async function accMap(t, start, cid) {
 }
 const audit = (c, text) => c.q('insert into audit_log(user_id,text) values($1,$2)', [c.user ? c.user.id : null, String(text).slice(0, 300)]);
 const uniq = (e, m) => { if (e && e.code === '23505') bad(m, 409); throw e; };
+const PERMS = ['produtos', 'devolucoes', 'relatorios', 'bonus', 'empresa'];
+const can = (u, p) => u.role === 'dono' || (u.role === 'vendedor' && (u.perms || []).includes(p));
+const permList = (v) => { if (v == null) return []; if (!Array.isArray(v) || v.some((x) => !PERMS.includes(x))) bad('Permissões inválidas'); return [...new Set(v)]; };
+const CODE = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const refCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => CODE[b % 32]).join('');
+const parseItems = (arr) => {
+  if (!Array.isArray(arr) || !arr.length || arr.length > 100) bad('Itens inválidos');
+  const items = arr.map((i) => ({ pid: int(i.pid, 'Produto', 1, 2147483647), qty: int(i.qty, 'Quantidade', 1, 100000) }));
+  if (new Set(items.map((i) => i.pid)).size !== items.length) bad('Produto repetido');
+  return items;
+};
+async function priceLines(t, items) {
+  const prods = await t('select id, name, price::float8 price from products where id = any($1::int[]) and active', [items.map((i) => i.pid)]);
+  if (prods.length !== items.length) bad('Produto não encontrado', 404);
+  return items.map((i) => { const p = prods.find((x) => x.id === i.pid); return { ...i, name: p.name, price: p.price }; });
+}
+async function makeSale(t, user, cid, items, useCredit) {
+  const st = (await t('select bonus_mode m, ref_pct::float8 rp, ref_first::float8 rf from settings'))[0];
+  let cl = null;
+  if (cid) { cl = (await t('select id, referrer_id rid from clients where id = $1 for update', [cid]))[0]; if (!cl) bad('Cliente não encontrado', 404); }
+  const lines = await priceLines(t, items);
+  const sub = r2(lines.reduce((a, l) => a + r2(l.qty * l.price), 0));
+  const boxes = lines.reduce((a, l) => a + l.qty, 0);
+  let pct = 0, used = 0;
+  if (cid) {
+    const start = await periodStart(t, st.m);
+    const acc = start ? (await accMap(t, start, cid)).get(cid) || 0 : 0;
+    const tr = (await t('select pct::float8 pct from bonus_tiers where min_qty <= $1 order by min_qty desc limit 1', [acc + boxes]))[0];
+    pct = tr ? tr.pct : 0;
+    if (useCredit) used = Math.max(0, Math.min(r2((await t(BAL, [cid]))[0].bal), sub));
+  }
+  const bonus = cid ? r2(sub * pct / 100) : 0;
+  const sid = (await t('insert into sales(user_id,client_id,pct,sub,bonus,used,total) values($1,$2,$3,$4,$5,$6,$7) returning id', [user.id, cid, pct, sub, bonus, used, r2(sub - used)]))[0].id;
+  for (const l of lines) await t('insert into sale_items(sale_id,product_id,name,qty,price) values($1,$2,$3,$4,$5)', [sid, l.pid, l.name, l.qty, l.price]);
+  if (cl && cl.rid) {
+    const amt = r2(sub * st.rp / 100);
+    if (amt > 0) await t("insert into bonus_events(client_id,sale_id,kind,amount) values($1,$2,'indicacao',$3)", [cl.rid, sid, amt]);
+    if (st.rf > 0 && !(await t("select 1 as x from sales where client_id = $1 and status = 'ativa' and id <> $2 limit 1", [cid, sid]))[0])
+      await t("insert into bonus_events(client_id,sale_id,kind,amount) values($1,$2,'primeira',$3)", [cl.rid, sid, st.rf]);
+  }
+  await t('insert into audit_log(user_id,text) values($1,$2)', [user.id, `Venda n.º ${sid} de ${r2(sub - used)} MT`]);
+  return sid;
+}
+async function getOrder(t, c, id) {
+  const o = (await t('select id, client_id cid, status from orders where id = $1 for update', [id]))[0];
+  if (!o || (c.user.role === 'cliente' && o.cid !== c.user.cid)) bad('Pedido não encontrado', 404);
+  if (o.status !== 'pendente') bad('O pedido já foi tratado', 409);
+  return o;
+}
+
 
 /* ---------- sessões ---------- */
 async function startSession(q, uid, url) {
@@ -82,7 +132,7 @@ async function sessionUser(req, q) {
   const t = getCookie(req, 'sid');
   if (!t || !/^[0-9a-f]{64}$/.test(t)) return null;
   const h = await sha(t);
-  const r = await q('select u.id, u.name, u.username as "user", u.role from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > now() and u.active', [h]);
+  const r = await q('select u.id, u.name, u.username as "user", u.role, u.permissions as perms, u.client_id as cid from sessions s join users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > now() and u.active', [h]);
   if (!r[0]) return null;
   await q("update sessions set expires_at = now() + interval '12 hours' where token_hash = $1", [h]);
   return { ...r[0], h };
@@ -96,7 +146,7 @@ route('GET', '/api/session', null, async (c) => {
   const n = (await c.q('select count(*)::int n from users'))[0].n;
   const st = (await c.q('select company from settings'))[0];
   const user = await sessionUser(c.req, c.q);
-  return json({ setup: n === 0, co: st ? st.company : '', user: user ? { id: user.id, name: user.name, user: user.user, role: user.role } : null });
+  return json({ setup: n === 0, co: st ? st.company : '', user: user ? { id: user.id, name: user.name, user: user.user, role: user.role, perms: user.perms, cid: user.cid } : null });
 });
 
 route('POST', '/api/setup', null, async (c) => {
@@ -151,21 +201,29 @@ route('POST', '/api/password', 'any', async (c) => {
 });
 
 route('GET', '/api/state', 'any', async (c) => {
-  const owner = c.user.role === 'dono';
-  const st = (await c.q('select company co, phone ph, address ad, nuit, bonus_mode mode from settings'))[0];
-  const users = (await c.q('select id, name, username, role, active "on" from users order by id')).map((u) => ({ id: u.id, name: u.name, user: owner ? u.username : '', role: u.role, on: u.on }));
+  const u = c.user, isCli = u.role === 'cliente', owner = u.role === 'dono', all = can(u, 'relatorios'), cid = u.cid || 0;
+  const st = (await c.q('select company co, phone ph, address ad, nuit, bonus_mode mode, ref_pct::float8 rp, ref_first::float8 rf from settings'))[0];
+  const users = (await c.q("select id, name, username, role, active \"on\", permissions perms from users where role <> 'cliente' order by id"))
+    .map((x) => ({ id: x.id, name: x.name, user: owner ? x.username : '', role: x.role, on: x.on, perms: owner ? x.perms : [] }));
   const products = await c.q('select id, code, name, price::float8 price from products where active order by name');
   const tiers = await c.q('select min_qty "min", pct::float8 pct from bonus_tiers order by min_qty');
   const start = await periodStart(c.q, st.mode);
-  const acc = start ? await accMap(c.q, start, null) : new Map();
-  const clients = await c.q(`select c.id, c.code, c.name, c.phone, c.nuit, coalesce(b.bal,0)::float8 bal from clients c
+  const acc = start ? await accMap(c.q, start, isCli ? cid : null) : new Map();
+  const clients = await c.q(`select c.id, c.code, c.name, c.phone, c.nuit, c.address, c.ref_code rc, c.referrer_id rid,
+      exists(select 1 from users x where x.client_id = c.id) acs, (coalesce(b.bal,0) + coalesce(e.v,0))::float8 bal from clients c
     left join (select s.client_id, sum(s.bonus - coalesce(rb.v,0) - s.used) bal from sales s
       left join (select sale_id, sum(bonus_reversed) v from sale_returns group by sale_id) rb on rb.sale_id = s.id
-      where s.status = 'ativa' and s.client_id is not null group by s.client_id) b on b.client_id = c.id order by c.name`);
+      where s.status = 'ativa' and s.client_id is not null group by s.client_id) b on b.client_id = c.id
+    left join (select client_id, sum(amount) v from bonus_events group by client_id) e on e.client_id = c.id
+    where ($1::boolean is false or c.id = $2) order by c.name`, [isCli, cid]);
   clients.forEach((x) => { x.acc = acc.get(x.id) || 0; });
+  const refs = isCli ? await c.q(`select c.id, c.name, (extract(epoch from c.created_at)*1000)::float8 d,
+      coalesce((select sum(s.total) from sales s where s.client_id = c.id and s.status = 'ativa'),0)::float8 bought
+      from clients c where c.referrer_id = $1 order by c.id`, [cid]) : [];
   const sales = await c.q(`select * from (select s.id "no", (extract(epoch from s.created_at)*1000)::float8 d, s.user_id uid, coalesce(s.client_id,0) cid,
       s.pct::float8 pct, s.sub::float8 sub, s.bonus::float8 bonus, s.used::float8 used, s.total::float8 total, (s.status = 'ativa') ok,
-      (extract(epoch from s.cancelled_at)*1000)::float8 cd from sales s where ($1::boolean or s.user_id = $2) order by s.id desc limit 3000) x order by "no"`, [owner, c.user.id]);
+      (extract(epoch from s.cancelled_at)*1000)::float8 cd from sales s
+      where (case when $4::boolean then s.client_id = $3 when $1::boolean then true else s.user_id = $2 end) order by s.id desc limit 3000) x order by "no"`, [all, u.id, cid, isCli]);
   const ids = sales.map((s) => s.no);
   const items = await c.q('select sale_id, product_id pid, name, qty, price::float8 price from sale_items where sale_id = any($1::int[]) order by id', [ids]);
   const rets = await c.q('select r.id, r.sale_id, r.user_id u, (extract(epoch from r.created_at)*1000)::float8 d from sale_returns r where r.sale_id = any($1::int[]) order by r.id', [ids]);
@@ -176,22 +234,37 @@ route('GET', '/api/state', 'any', async (c) => {
   const byRet = new Map(rets.map((r) => [r.id, { d: r.d, u: r.u, items: [] }]));
   rets.forEach((r) => bySale.get(r.sale_id).returns.push(byRet.get(r.id)));
   ritems.forEach((i) => byRet.get(i.return_id).items.push({ pid: i.pid, qty: i.qty }));
+  const bev = await c.q("select (extract(epoch from created_at)*1000)::float8 d, client_id c, sale_id sn, amount::float8 v, kind k from bonus_events where ($1::boolean is false or client_id = $2) order by id", [isCli, cid]);
+  const orders = await c.q(`select o.id, o.client_id cid, o.status st, o.address ad, o.note nt, (extract(epoch from o.created_at)*1000)::float8 d, o.sale_id sn
+    from orders o where ($1::boolean is false or o.client_id = $2) order by o.id desc limit 300`, [isCli, cid]);
+  const oi = await c.q('select order_id, product_id pid, name, qty, price::float8 price from order_items where order_id = any($1::int[]) order by id', [orders.map((o) => o.id)]);
+  const byO = new Map(orders.map((o) => [o.id, o]));
+  orders.forEach((o) => { o.items = []; });
+  oi.forEach((i) => byO.get(i.order_id).items.push({ pid: i.pid, name: i.name, qty: i.qty, price: i.price }));
   const log = owner ? (await c.q('select (extract(epoch from created_at)*1000)::float8 d, user_id u, text t from audit_log order by id desc limit 500')).reverse() : [];
   const imgs = {};
-  (await c.q("select kind || ref_id::text k, extract(epoch from updated_at)::int v from images")).forEach((i) => { imgs[i.k] = i.v; });
-  return json({ ...st, users, products, clients, tiers, sales, entries: [], log, imgs });
+  (await c.q('select kind || ref_id::text k, extract(epoch from updated_at)::int v from images')).forEach((i) => { imgs[i.k] = i.v; });
+  return json({ ...st, users, products, clients, refs, tiers, sales, bev, orders, entries: [], log, imgs });
 });
 
 route('POST', '/api/users', 'dono', async (c) => {
   const b = await body(c.req);
   const name = str(b.name, 'Nome', 1, 80), user = str(b.user, 'Utilizador', 3, 32).toLowerCase();
   if (!/^[a-z0-9._-]{3,32}$/.test(user)) bad('Utilizador: use 3 a 32 letras minúsculas, números, ponto, hífen ou _');
-  const hash = await hashPw(pass(b.pass));
+  const hash = await hashPw(pass(b.pass)), perms = permList(b.perms);
   try {
-    const r = await c.q("insert into users(name,username,pass_hash,role) values($1,$2,$3,'vendedor') returning id", [name, user, hash]);
-    await audit(c, 'Criou o vendedor ' + name);
+    const r = await c.q("insert into users(name,username,pass_hash,role,permissions) values($1,$2,$3,'vendedor',$4) returning id", [name, user, hash, perms]);
+    await audit(c, 'Criou o membro ' + name);
     return json({ id: r[0].id });
   } catch (e) { uniq(e, 'Utilizador já existe'); }
+});
+route('PUT', '/api/users/:id', 'dono', async (c) => {
+  const id = int(c.params.id, 'Utilizador', 1, 2147483647), b = await body(c.req);
+  const name = str(b.name, 'Nome', 1, 80), perms = permList(b.perms);
+  const r = await c.q("update users set name = $2, permissions = $3 where id = $1 and role = 'vendedor' returning name", [id, name, perms]);
+  if (!r[0]) bad('Membro não encontrado', 404);
+  await audit(c, 'Alterou os dados e permissões de ' + name);
+  return json({ ok: true });
 });
 route('PUT', '/api/users/:id/password', 'dono', async (c) => {
   const id = int(c.params.id, 'Utilizador', 1, 2147483647), b = await body(c.req);
@@ -210,7 +283,7 @@ route('PUT', '/api/users/:id/active', 'dono', async (c) => {
   return json({ ok: true });
 });
 
-route('POST', '/api/products', 'dono', async (c) => {
+route('POST', '/api/products', 'p:produtos', async (c) => {
   const b = await body(c.req);
   const code = str(b.code, 'Código', 1, 40), name = str(b.name, 'Nome'), price = r2(num(b.price, 'Preço', 0, 1e9));
   try {
@@ -219,7 +292,7 @@ route('POST', '/api/products', 'dono', async (c) => {
     return json({ id: r[0].id });
   } catch (e) { uniq(e, 'Código já existe'); }
 });
-route('PUT', '/api/products/:id', 'dono', async (c) => {
+route('PUT', '/api/products/:id', 'p:produtos', async (c) => {
   const id = int(c.params.id, 'Produto', 1, 2147483647), b = await body(c.req);
   const code = str(b.code, 'Código', 1, 40), name = str(b.name, 'Nome'), price = r2(num(b.price, 'Preço', 0, 1e9)), fix = b.mode === 'fix';
   try {
@@ -239,17 +312,80 @@ route('PUT', '/api/products/:id', 'dono', async (c) => {
   return json({ id });
 });
 
-route('POST', '/api/clients', 'any', async (c) => {
+route('GET', '/api/ref/:code', null, async (c) => {
+  const r = (await c.q('select c.name, s.company co from clients c, settings s where c.ref_code = $1', [String(c.params.code).toUpperCase().slice(0, 12)]))[0];
+  if (!r) bad('Convite inválido', 404);
+  return json({ from: r.name.split(' ')[0], co: r.co });
+});
+route('POST', '/api/register', null, async (c) => {
   const b = await body(c.req);
-  const code = str(b.code, 'Código', 1, 40), name = str(b.name, 'Nome'), phone = opt(b.phone, 'Telefone', 40), nuit = opt(b.nuit, 'NUIT', 30);
+  const ip = c.req.headers.get('cf-connecting-ip') || 'local';
+  if ((await c.q("select count(*)::int n from login_attempts where username = 'register' and ip = $1 and created_at > now() - interval '1 hour'", [ip]))[0].n >= 10) bad('Demasiadas tentativas. Tente mais tarde.', 429);
+  await c.q("insert into login_attempts(username, ip) values('register', $1)", [ip]);
+  const ref = str(b.ref, 'Convite', 4, 12).toUpperCase(), name = str(b.name, 'Nome'), phone = opt(b.phone, 'Telefone', 40), address = opt(b.address, 'Morada', 200);
+  const user = str(b.user, 'Utilizador', 3, 32).toLowerCase();
+  if (!/^[a-z0-9._-]{3,32}$/.test(user)) bad('Utilizador: use 3 a 32 letras minúsculas, números, ponto, hífen ou _');
+  const hash = await hashPw(pass(b.pass));
+  let uid;
   try {
-    const r = await c.q('insert into clients(code,name,phone,nuit) values($1,$2,$3,$4) returning id', [code, name, phone, nuit]);
-    await audit(c, 'Cadastrou o cliente ' + name);
-    return json({ id: r[0].id });
-  } catch (e) { uniq(e, 'Código de cliente já existe'); }
+    uid = await tx(c.pool, async (t) => {
+      const rf = (await t('select id from clients where ref_code = $1', [ref]))[0];
+      if (!rf) bad('Convite inválido', 404);
+      const cid = (await t('insert into clients(code,name,phone,address,referrer_id,ref_code) values($1,$2,$3,$4,$5,$6) returning id', ['tmp' + refCode(), name, phone, address, rf.id, refCode()]))[0].id;
+      await t("update clients set code = 'R' || lpad(id::text, 4, '0') where id = $1", [cid]);
+      const id = (await t("insert into users(name,username,pass_hash,role,client_id) values($1,$2,$3,'cliente',$4) returning id", [name, user, hash, cid]))[0].id;
+      await t('insert into audit_log(user_id,text) values($1,$2)', [id, 'Novo cliente por convite: ' + name]);
+      return id;
+    });
+  } catch (e) { uniq(e, 'Utilizador já existe'); }
+  return json({ ok: true }, 200, { 'set-cookie': await startSession(c.q, uid, c.url) });
 });
 
-route('PUT', '/api/tiers', 'dono', async (c) => {
+route('POST', '/api/clients', 'staff', async (c) => {
+  const b = await body(c.req);
+  const code = str(b.code, 'Código', 1, 40), name = str(b.name, 'Nome'), phone = opt(b.phone, 'Telefone', 40), nuit = opt(b.nuit, 'NUIT', 30), address = opt(b.address, 'Morada', 200);
+  const rid = b.referrerId ? int(b.referrerId, 'Indicador', 1, 2147483647) : null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await c.q('insert into clients(code,name,phone,nuit,address,referrer_id,ref_code) values($1,$2,$3,$4,$5,$6,$7) returning id', [code, name, phone, nuit, address, rid, refCode()]);
+      await audit(c, 'Cadastrou o cliente ' + name);
+      return json({ id: r[0].id });
+    } catch (e) { if (e.code === '23505' && /ref_code/.test(e.constraint || '')) continue; uniq(e, 'Código de cliente já existe'); }
+  }
+  bad('Tente novamente', 500);
+});
+route('PUT', '/api/clients/:id', 'staff', async (c) => {
+  const id = int(c.params.id, 'Cliente', 1, 2147483647), b = await body(c.req);
+  const name = str(b.name, 'Nome'), phone = opt(b.phone, 'Telefone', 40), nuit = opt(b.nuit, 'NUIT', 30), address = opt(b.address, 'Morada', 200);
+  const rid = b.referrerId ? int(b.referrerId, 'Indicador', 1, 2147483647) : null;
+  if (rid === id) bad('Um cliente não pode indicar-se a si mesmo');
+  const r = await c.q('update clients set name = $2, phone = $3, nuit = $4, address = $5, referrer_id = $6 where id = $1 returning id', [id, name, phone, nuit, address, rid]);
+  if (!r[0]) bad('Cliente não encontrado', 404);
+  await audit(c, 'Atualizou o cliente ' + name);
+  return json({ id });
+});
+route('POST', '/api/clients/:id/access', 'staff', async (c) => {
+  const id = int(c.params.id, 'Cliente', 1, 2147483647), b = await body(c.req);
+  const user = str(b.user, 'Utilizador', 3, 32).toLowerCase();
+  if (!/^[a-z0-9._-]{3,32}$/.test(user)) bad('Utilizador: use 3 a 32 letras minúsculas, números, ponto, hífen ou _');
+  const hash = await hashPw(pass(b.pass));
+  try {
+    const r = await c.q("insert into users(name,username,pass_hash,role,client_id) select name, $2, $3, 'cliente', id from clients where id = $1 returning id", [id, user, hash]);
+    if (!r[0]) bad('Cliente não encontrado', 404);
+  } catch (e) { uniq(e, 'Utilizador já existe ou o cliente já tem acesso'); }
+  await audit(c, 'Criou o acesso do cliente n.º ' + id);
+  return json({ ok: true });
+});
+route('POST', '/api/clients/:id/password', 'staff', async (c) => {
+  const id = int(c.params.id, 'Cliente', 1, 2147483647), b = await body(c.req);
+  const r = await c.q('update users set pass_hash = $2 where client_id = $1 returning id', [id, await hashPw(pass(b.pass))]);
+  if (!r[0]) bad('O cliente ainda não tem acesso', 404);
+  await c.q('delete from sessions where user_id = $1', [r[0].id]);
+  await audit(c, 'Redefiniu a senha do cliente n.º ' + id);
+  return json({ ok: true });
+});
+
+route('PUT', '/api/tiers', 'p:bonus', async (c) => {
   const b = await body(c.req);
   if (!Array.isArray(b.tiers) || b.tiers.length > 50) bad('Escalões inválidos');
   const L = b.tiers.map((t) => ({ min: int(t.min, 'Quantidade', 1, 1000000), pct: r2(num(t.pct, 'Percentagem', 0, 100)) }));
@@ -261,63 +397,93 @@ route('PUT', '/api/tiers', 'dono', async (c) => {
   });
   return json({ ok: true });
 });
-
-route('PUT', '/api/settings', 'dono', async (c) => {
+route('PUT', '/api/settings', 'staff', async (c) => {
+  const ce = can(c.user, 'empresa'), cb = can(c.user, 'bonus');
+  if (!ce && !cb) bad('Sem permissão', 403);
   const b = await body(c.req);
-  if (!['venda', 'mes', 'ano'].includes(b.mode)) bad('Modo inválido');
-  await c.q('update settings set company = $1, phone = $2, address = $3, nuit = $4, bonus_mode = $5',
-    [str(b.co, 'Empresa'), opt(b.ph, 'Telefone', 40), opt(b.ad, 'Morada', 160), opt(b.nuit, 'NUIT', 30), b.mode]);
-  await audit(c, 'Atualizou as definições da empresa');
+  const v = (await c.q('select company co, phone ph, address ad, nuit, bonus_mode mode, ref_pct::float8 rp, ref_first::float8 rf from settings'))[0];
+  if (ce) { v.co = str(b.co, 'Empresa'); v.ph = opt(b.ph, 'Telefone', 40); v.ad = opt(b.ad, 'Morada', 160); v.nuit = opt(b.nuit, 'NUIT', 30); }
+  if (cb) {
+    if (!['venda', 'mes', 'ano'].includes(b.mode)) bad('Modo inválido');
+    v.mode = b.mode; v.rp = r2(num(b.rp, 'Percentagem', 0, 100)); v.rf = r2(num(b.rf, 'Bónus', 0, 10000000));
+  }
+  await c.q('update settings set company = $1, phone = $2, address = $3, nuit = $4, bonus_mode = $5, ref_pct = $6, ref_first = $7', [v.co, v.ph, v.ad, v.nuit, v.mode, v.rp, v.rf]);
+  await audit(c, 'Atualizou as definições');
   return json({ ok: true });
 });
 
-route('POST', '/api/sales', 'any', async (c) => {
+route('POST', '/api/sales', 'staff', async (c) => {
   const b = await body(c.req);
-  const cid = b.cid ? int(b.cid, 'Cliente', 1, 2147483647) : null;
-  if (!Array.isArray(b.items) || !b.items.length || b.items.length > 100) bad('Itens inválidos');
-  const items = b.items.map((i) => ({ pid: int(i.pid, 'Produto', 1, 2147483647), qty: int(i.qty, 'Quantidade', 1, 100000) }));
-  if (new Set(items.map((i) => i.pid)).size !== items.length) bad('Produto repetido');
+  const cid = b.cid ? int(b.cid, 'Cliente', 1, 2147483647) : null, items = parseItems(b.items);
+  const no = await tx(c.pool, (t) => makeSale(t, c.user, cid, items, b.useCredit === true));
+  return json({ no });
+});
+
+route('POST', '/api/orders', 'any', async (c) => {
+  const b = await body(c.req), isCli = c.user.role === 'cliente';
+  const cid = isCli ? c.user.cid : int(b.cid, 'Cliente', 1, 2147483647), items = parseItems(b.items);
+  const address = opt(b.address, 'Endereço', 200), note = opt(b.note, 'Nota', 300);
+  const id = await tx(c.pool, async (t) => {
+    if (!(await t('select id from clients where id = $1', [cid]))[0]) bad('Cliente não encontrado', 404);
+    const lines = await priceLines(t, items);
+    const o = (await t('insert into orders(client_id,created_by,address,note) values($1,$2,$3,$4) returning id', [cid, c.user.id, address, note]))[0].id;
+    for (const l of lines) await t('insert into order_items(order_id,product_id,name,qty,price) values($1,$2,$3,$4,$5)', [o, l.pid, l.name, l.qty, l.price]);
+    await t('insert into audit_log(user_id,text) values($1,$2)', [c.user.id, `Pedido n.º ${o} registado`]);
+    return o;
+  });
+  return json({ id });
+});
+route('PUT', '/api/orders/:id', 'any', async (c) => {
+  const id = int(c.params.id, 'Pedido', 1, 2147483647), b = await body(c.req), items = parseItems(b.items);
+  const address = opt(b.address, 'Endereço', 200), note = opt(b.note, 'Nota', 300);
+  await tx(c.pool, async (t) => {
+    await getOrder(t, c, id);
+    const lines = await priceLines(t, items);
+    await t('update orders set address = $2, note = $3 where id = $1', [id, address, note]);
+    await t('delete from order_items where order_id = $1', [id]);
+    for (const l of lines) await t('insert into order_items(order_id,product_id,name,qty,price) values($1,$2,$3,$4,$5)', [id, l.pid, l.name, l.qty, l.price]);
+    await t('insert into audit_log(user_id,text) values($1,$2)', [c.user.id, `Pedido n.º ${id} alterado`]);
+  });
+  return json({ id });
+});
+route('POST', '/api/orders/:id/cancel', 'any', async (c) => {
+  const id = int(c.params.id, 'Pedido', 1, 2147483647);
+  await tx(c.pool, async (t) => {
+    await getOrder(t, c, id);
+    await t("update orders set status = 'cancelado' where id = $1", [id]);
+    await t('insert into audit_log(user_id,text) values($1,$2)', [c.user.id, `Pedido n.º ${id} cancelado`]);
+  });
+  return json({ ok: true });
+});
+route('POST', '/api/orders/:id/sale', 'staff', async (c) => {
+  const id = int(c.params.id, 'Pedido', 1, 2147483647), b = await body(c.req);
   const no = await tx(c.pool, async (t) => {
-    const mode = (await t('select bonus_mode m from settings'))[0].m;
-    if (cid && !(await t('select id from clients where id = $1 for update', [cid]))[0]) bad('Cliente não encontrado', 404);
-    const prods = await t('select id, name, price::float8 price from products where id = any($1::int[]) and active', [items.map((i) => i.pid)]);
-    if (prods.length !== items.length) bad('Produto não encontrado', 404);
-    const lines = items.map((i) => { const p = prods.find((x) => x.id === i.pid); return { ...i, name: p.name, price: p.price }; });
-    const sub = r2(lines.reduce((a, l) => a + r2(l.qty * l.price), 0));
-    const boxes = lines.reduce((a, l) => a + l.qty, 0);
-    let pct = 0, used = 0;
-    if (cid) {
-      const start = await periodStart(t, mode);
-      const acc = start ? (await accMap(t, start, cid)).get(cid) || 0 : 0;
-      const tr = (await t('select pct::float8 pct from bonus_tiers where min_qty <= $1 order by min_qty desc limit 1', [acc + boxes]))[0];
-      pct = tr ? tr.pct : 0;
-      if (b.useCredit === true) used = Math.min(r2((await t(BAL, [cid]))[0].bal), sub);
-    }
-    const bonus = cid ? r2(sub * pct / 100) : 0;
-    const s = (await t('insert into sales(user_id,client_id,pct,sub,bonus,used,total) values($1,$2,$3,$4,$5,$6,$7) returning id',
-      [c.user.id, cid, pct, sub, bonus, used, r2(sub - used)]))[0].id;
-    for (const l of lines) await t('insert into sale_items(sale_id,product_id,name,qty,price) values($1,$2,$3,$4,$5)', [s, l.pid, l.name, l.qty, l.price]);
-    await t('insert into audit_log(user_id,text) values($1,$2)', [c.user.id, `Venda n.º ${s} de ${r2(sub - used)} MT`]);
+    const o = await getOrder(t, c, id);
+    const items = (await t('select product_id pid, qty from order_items where order_id = $1', [id])).map((i) => ({ pid: i.pid, qty: i.qty }));
+    const s = await makeSale(t, c.user, o.cid, items, b.useCredit === true);
+    await t("update orders set status = 'concluido', sale_id = $2 where id = $1", [id, s]);
     return s;
   });
   return json({ no });
 });
 
-route('POST', '/api/sales/:no/cancel', 'dono', async (c) => {
+route('POST', '/api/sales/:no/cancel', 'p:devolucoes', async (c) => {
   const no = int(c.params.no, 'Venda', 1, 2147483647);
-  const r = await c.q("update sales set status = 'anulada', cancelled_at = now() where id = $1 and status = 'ativa' returning id", [no]);
-  if (!r[0]) bad('Venda não encontrada ou já anulada', 409);
-  await audit(c, 'Anulou a venda n.º ' + no);
+  await tx(c.pool, async (t) => {
+    const r = await t("update sales set status = 'anulada', cancelled_at = now() where id = $1 and status = 'ativa' returning id", [no]);
+    if (!r[0]) bad('Venda não encontrada ou já anulada', 409);
+    const ev = await t('select client_id, sum(amount)::float8 v from bonus_events where sale_id = $1 group by client_id having sum(amount) <> 0', [no]);
+    for (const e of ev) await t("insert into bonus_events(client_id,sale_id,kind,amount) values($1,$2,'ajuste',$3)", [e.client_id, no, -e.v]);
+    await t('insert into audit_log(user_id,text) values($1,$2)', [c.user.id, 'Anulou a venda n.º ' + no]);
+  });
   return json({ ok: true });
 });
 
-route('POST', '/api/sales/:no/returns', 'dono', async (c) => {
+route('POST', '/api/sales/:no/returns', 'p:devolucoes', async (c) => {
   const no = int(c.params.no, 'Venda', 1, 2147483647), b = await body(c.req);
-  if (!Array.isArray(b.items) || !b.items.length || b.items.length > 100) bad('Itens inválidos');
-  const L = b.items.map((i) => ({ pid: int(i.pid, 'Produto', 1, 2147483647), qty: int(i.qty, 'Quantidade', 1, 100000) }));
-  if (new Set(L.map((i) => i.pid)).size !== L.length) bad('Produto repetido');
+  const L = parseItems(b.items);
   await tx(c.pool, async (t) => {
-    const s = (await t('select pct::float8 pct, status from sales where id = $1 for update', [no]))[0];
+    const s = (await t('select pct::float8 pct, sub::float8 sub, status from sales where id = $1 for update', [no]))[0];
     if (!s) bad('Venda não encontrada', 404);
     if (s.status !== 'ativa') bad('Venda anulada', 409);
     const si = await t(`select si.id, si.product_id pid, si.qty, si.price::float8 price,
@@ -332,6 +498,11 @@ route('POST', '/api/sales/:no/returns', 'dono', async (c) => {
     value = r2(value);
     const r = (await t('insert into sale_returns(sale_id,user_id,value,bonus_reversed) values($1,$2,$3,$4) returning id', [no, c.user.id, value, r2(value * s.pct / 100)]))[0].id;
     for (const x of rows) await t('insert into sale_return_items(return_id,sale_item_id,qty) values($1,$2,$3)', [r, x.id, x.qty]);
+    const ev = (await t("select coalesce(sum(amount),0)::float8 v, max(client_id) cid from bonus_events where sale_id = $1 and kind = 'indicacao'", [no]))[0];
+    if (ev.v > 0 && s.sub > 0) {
+      const amt = r2(ev.v * value / s.sub);
+      if (amt > 0) await t("insert into bonus_events(client_id,sale_id,kind,amount) values($1,$2,'ajuste',$3)", [ev.cid, no, -amt]);
+    }
     await t('insert into audit_log(user_id,text) values($1,$2)', [c.user.id, `Devolução na venda n.º ${no}: ${value} MT`]);
   });
   return json({ ok: true });
@@ -347,10 +518,10 @@ const sniff = (u) => {
   if (s(0x52, 0x49, 0x46, 0x46) && u[8] === 0x57 && u[9] === 0x45 && u[10] === 0x42 && u[11] === 0x50) return 'image/webp';
   return null;
 };
-route('PUT', '/api/img/:kind/:id', 'any', async (c) => {
+route('PUT', '/api/img/:kind/:id', 'staff', async (c) => {
   const kind = c.params.kind;
   if (!['p', 'c', 'u', 'l'].includes(kind)) bad('Tipo inválido');
-  if (kind !== 'c' && c.user.role !== 'dono') bad('Sem permissão', 403);
+  if ((kind === 'u' && c.user.role !== 'dono') || (kind === 'p' && !can(c.user, 'produtos')) || (kind === 'l' && !can(c.user, 'empresa'))) bad('Sem permissão', 403);
   const id = int(c.params.id, 'Id', 1, 2147483647);
   const buf = new Uint8Array(await c.req.arrayBuffer());
   if (buf.length === 0 || buf.length > 1500000) bad('Imagem inválida ou acima de 1,5 MB', 413);
@@ -383,7 +554,8 @@ async function handle(req, url, pool) {
   if (rt.auth) {
     user = await sessionUser(req, q);
     if (!user) bad('Sessão expirada', 401);
-    if (rt.auth === 'dono' && user.role !== 'dono') bad('Sem permissão', 403);
+    const a = rt.auth;
+    if ((a === 'dono' && user.role !== 'dono') || (a === 'staff' && user.role === 'cliente') || (a.startsWith('p:') && !can(user, a.slice(2)))) bad('Sem permissão', 403);
   }
   return rt.fn({ req, url, pool, q, user, params: url.pathname.match(rt.re).groups || {} });
 }

@@ -63,3 +63,10 @@ truncate sale_return_items, sale_returns, sale_items, sales, clients, products, 
 ```
 - Abra o site: aparece o ecrã de configuração para criar o dono real.
 - Crie a conta Cloudflare e o Neon em nome da cliente, ou mantenha-os consigo e cobre a manutenção.
+
+## 10. Atualização: área do cliente, indicações, pedidos e permissões
+Se o sistema já está no ar com a versão anterior, faça nesta ordem:
+1. Neon > SQL Editor: cole e execute o conteúdo de `db/migrations/002_clientes_pedidos_permissoes.sql` (só uma vez).
+2. Logo a seguir, envie o código: `git add .` , `git commit -m "Area do cliente e pedidos"` , `git push`.
+3. A Cloudflare publica sozinha. Entre como dono e, em Bónus, defina a percentagem e o bónus fixo por indicação (começam em zero).
+Numa base nova (sem dados), o `schema.sql` já inclui tudo: não execute a migração.
