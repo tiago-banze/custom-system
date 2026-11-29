@@ -75,6 +75,14 @@ const PERMS = ['produtos', 'devolucoes', 'relatorios', 'bonus', 'empresa'];
 const can = (u, p) => u.role === 'dono' || (u.role === 'vendedor' && (u.perms || []).includes(p));
 const permList = (v) => { if (v == null) return []; if (!Array.isArray(v) || v.some((x) => !PERMS.includes(x))) bad('Permissões inválidas'); return [...new Set(v)]; };
 const CODE = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const genPass = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => CODE[b % 32]).join('');
+async function accessUser(t, cid) {
+  const c = (await t('select id, code from clients where id = $1', [cid]))[0];
+  const alt = 'c' + String(c.id).padStart(5, '0');
+  let u = c.code.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  if (u.length < 3 || u.length > 32 || (await t('select 1 as x from users where username = $1', [u]))[0]) u = alt;
+  return u;
+}
 const refCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => CODE[b % 32]).join('');
 const parseItems = (arr) => {
   if (!Array.isArray(arr) || !arr.length || arr.length > 100) bad('Itens inválidos');
@@ -202,7 +210,7 @@ route('POST', '/api/password', 'any', async (c) => {
 
 route('GET', '/api/state', 'any', async (c) => {
   const u = c.user, isCli = u.role === 'cliente', owner = u.role === 'dono', all = can(u, 'relatorios'), cid = u.cid || 0;
-  const st = (await c.q('select company co, phone ph, address ad, nuit, bonus_mode mode, ref_pct::float8 rp, ref_first::float8 rf from settings'))[0];
+  const st = (await c.q('select company co, phone ph, address ad, nuit, bonus_mode mode, ref_pct::float8 rp, ref_first::float8 rf, email em, map_url mp from settings'))[0];
   const users = (await c.q("select id, name, username, role, active \"on\", permissions perms from users where role <> 'cliente' order by id"))
     .map((x) => ({ id: x.id, name: x.name, user: owner ? x.username : '', role: x.role, on: x.on, perms: owner ? x.perms : [] }));
   const products = await c.q('select id, code, name, price::float8 price from products where active order by name');
@@ -210,7 +218,7 @@ route('GET', '/api/state', 'any', async (c) => {
   const start = await periodStart(c.q, st.mode);
   const acc = start ? await accMap(c.q, start, isCli ? cid : null) : new Map();
   const clients = await c.q(`select c.id, c.code, c.name, c.phone, c.nuit, c.address, c.ref_code rc, c.referrer_id rid,
-      exists(select 1 from users x where x.client_id = c.id) acs, (coalesce(b.bal,0) + coalesce(e.v,0))::float8 bal from clients c
+      (select username from users x where x.client_id = c.id) acu, (coalesce(b.bal,0) + coalesce(e.v,0))::float8 bal from clients c
     left join (select s.client_id, sum(s.bonus - coalesce(rb.v,0) - s.used) bal from sales s
       left join (select sale_id, sum(bonus_reversed) v from sale_returns group by sale_id) rb on rb.sale_id = s.id
       where s.status = 'ativa' and s.client_id is not null group by s.client_id) b on b.client_id = c.id
@@ -218,7 +226,8 @@ route('GET', '/api/state', 'any', async (c) => {
     where ($1::boolean is false or c.id = $2) order by c.name`, [isCli, cid]);
   clients.forEach((x) => { x.acc = acc.get(x.id) || 0; });
   const refs = isCli ? await c.q(`select c.id, c.name, (extract(epoch from c.created_at)*1000)::float8 d,
-      coalesce((select sum(s.total) from sales s where s.client_id = c.id and s.status = 'ativa'),0)::float8 bought
+      coalesce((select sum(s.total) from sales s where s.client_id = c.id and s.status = 'ativa'),0)::float8 bought,
+      coalesce((select sum(e.amount) from bonus_events e join sales s on s.id = e.sale_id where e.client_id = $1 and s.client_id = c.id),0)::float8 earned
       from clients c where c.referrer_id = $1 order by c.id`, [cid]) : [];
   const sales = await c.q(`select * from (select s.id "no", (extract(epoch from s.created_at)*1000)::float8 d, s.user_id uid, coalesce(s.client_id,0) cid,
       s.pct::float8 pct, s.sub::float8 sub, s.bonus::float8 bonus, s.used::float8 used, s.total::float8 total, (s.status = 'ativa') ok,
@@ -235,7 +244,7 @@ route('GET', '/api/state', 'any', async (c) => {
   rets.forEach((r) => bySale.get(r.sale_id).returns.push(byRet.get(r.id)));
   ritems.forEach((i) => byRet.get(i.return_id).items.push({ pid: i.pid, qty: i.qty }));
   const bev = await c.q("select (extract(epoch from created_at)*1000)::float8 d, client_id c, sale_id sn, amount::float8 v, kind k from bonus_events where ($1::boolean is false or client_id = $2) order by id", [isCli, cid]);
-  const orders = await c.q(`select o.id, o.client_id cid, o.status st, o.address ad, o.note nt, (extract(epoch from o.created_at)*1000)::float8 d, o.sale_id sn
+  const orders = await c.q(`select o.id, o.client_id cid, o.status st, o.address ad, o.note nt, (extract(epoch from o.created_at)*1000)::float8 d, o.sale_id sn, o.use_bonus ub
     from orders o where ($1::boolean is false or o.client_id = $2) order by o.id desc limit 300`, [isCli, cid]);
   const oi = await c.q('select order_id, product_id pid, name, qty, price::float8 price from order_items where order_id = any($1::int[]) order by id', [orders.map((o) => o.id)]);
   const byO = new Map(orders.map((o) => [o.id, o]));
@@ -323,22 +332,18 @@ route('POST', '/api/register', null, async (c) => {
   if ((await c.q("select count(*)::int n from login_attempts where username = 'register' and ip = $1 and created_at > now() - interval '1 hour'", [ip]))[0].n >= 10) bad('Demasiadas tentativas. Tente mais tarde.', 429);
   await c.q("insert into login_attempts(username, ip) values('register', $1)", [ip]);
   const ref = str(b.ref, 'Convite', 4, 12).toUpperCase(), name = str(b.name, 'Nome'), phone = opt(b.phone, 'Telefone', 40), address = opt(b.address, 'Morada', 200);
-  const user = str(b.user, 'Utilizador', 3, 32).toLowerCase();
-  if (!/^[a-z0-9._-]{3,32}$/.test(user)) bad('Utilizador: use 3 a 32 letras minúsculas, números, ponto, hífen ou _');
-  const hash = await hashPw(pass(b.pass));
-  let uid;
-  try {
-    uid = await tx(c.pool, async (t) => {
-      const rf = (await t('select id from clients where ref_code = $1', [ref]))[0];
-      if (!rf) bad('Convite inválido', 404);
-      const cid = (await t('insert into clients(code,name,phone,address,referrer_id,ref_code) values($1,$2,$3,$4,$5,$6) returning id', ['tmp' + refCode(), name, phone, address, rf.id, refCode()]))[0].id;
-      await t("update clients set code = 'R' || lpad(id::text, 4, '0') where id = $1", [cid]);
-      const id = (await t("insert into users(name,username,pass_hash,role,client_id) values($1,$2,$3,'cliente',$4) returning id", [name, user, hash, cid]))[0].id;
-      await t('insert into audit_log(user_id,text) values($1,$2)', [id, 'Novo cliente por convite: ' + name]);
-      return id;
-    });
-  } catch (e) { uniq(e, 'Utilizador já existe'); }
-  return json({ ok: true }, 200, { 'set-cookie': await startSession(c.q, uid, c.url) });
+  const pw = genPass(), hash = await hashPw(pw);
+  const r = await tx(c.pool, async (t) => {
+    const rf = (await t('select id from clients where ref_code = $1', [ref]))[0];
+    if (!rf) bad('Convite inválido', 404);
+    const cid = (await t('insert into clients(code,name,phone,address,referrer_id,ref_code) values($1,$2,$3,$4,$5,$6) returning id', ['tmp' + refCode(), name, phone, address, rf.id, refCode()]))[0].id;
+    await t("update clients set code = 'R' || lpad(id::text, 4, '0') where id = $1", [cid]);
+    const un = await accessUser(t, cid);
+    const id = (await t("insert into users(name,username,pass_hash,role,client_id) values($1,$2,$3,'cliente',$4) returning id", [name, un, hash, cid]))[0].id;
+    await t('insert into audit_log(user_id,text) values($1,$2)', [id, 'Novo cliente por convite: ' + name]);
+    return { id, un };
+  });
+  return json({ ok: true, access: { user: r.un.toUpperCase(), pass: pw } }, 200, { 'set-cookie': await startSession(c.q, r.id, c.url) });
 });
 
 route('POST', '/api/clients', 'staff', async (c) => {
@@ -365,24 +370,27 @@ route('PUT', '/api/clients/:id', 'staff', async (c) => {
   return json({ id });
 });
 route('POST', '/api/clients/:id/access', 'staff', async (c) => {
-  const id = int(c.params.id, 'Cliente', 1, 2147483647), b = await body(c.req);
-  const user = str(b.user, 'Utilizador', 3, 32).toLowerCase();
-  if (!/^[a-z0-9._-]{3,32}$/.test(user)) bad('Utilizador: use 3 a 32 letras minúsculas, números, ponto, hífen ou _');
-  const hash = await hashPw(pass(b.pass));
+  const id = int(c.params.id, 'Cliente', 1, 2147483647), pw = genPass(), hash = await hashPw(pw);
+  let un;
   try {
-    const r = await c.q("insert into users(name,username,pass_hash,role,client_id) select name, $2, $3, 'cliente', id from clients where id = $1 returning id", [id, user, hash]);
-    if (!r[0]) bad('Cliente não encontrado', 404);
-  } catch (e) { uniq(e, 'Utilizador já existe ou o cliente já tem acesso'); }
+    un = await tx(c.pool, async (t) => {
+      const cl = (await t('select name from clients where id = $1', [id]))[0];
+      if (!cl) bad('Cliente não encontrado', 404);
+      const u = await accessUser(t, id);
+      await t("insert into users(name,username,pass_hash,role,client_id) values($1,$2,$3,'cliente',$4)", [cl.name, u, hash, id]);
+      return u;
+    });
+  } catch (e) { uniq(e, 'O cliente já tem acesso'); }
   await audit(c, 'Criou o acesso do cliente n.º ' + id);
-  return json({ ok: true });
+  return json({ user: un.toUpperCase(), pass: pw });
 });
 route('POST', '/api/clients/:id/password', 'staff', async (c) => {
-  const id = int(c.params.id, 'Cliente', 1, 2147483647), b = await body(c.req);
-  const r = await c.q('update users set pass_hash = $2 where client_id = $1 returning id', [id, await hashPw(pass(b.pass))]);
+  const id = int(c.params.id, 'Cliente', 1, 2147483647), pw = genPass();
+  const r = await c.q('update users set pass_hash = $2 where client_id = $1 returning id, username', [id, await hashPw(pw)]);
   if (!r[0]) bad('O cliente ainda não tem acesso', 404);
   await c.q('delete from sessions where user_id = $1', [r[0].id]);
-  await audit(c, 'Redefiniu a senha do cliente n.º ' + id);
-  return json({ ok: true });
+  await audit(c, 'Gerou novo código de acesso do cliente n.º ' + id);
+  return json({ user: r[0].username.toUpperCase(), pass: pw });
 });
 
 route('PUT', '/api/tiers', 'p:bonus', async (c) => {
@@ -401,13 +409,13 @@ route('PUT', '/api/settings', 'staff', async (c) => {
   const ce = can(c.user, 'empresa'), cb = can(c.user, 'bonus');
   if (!ce && !cb) bad('Sem permissão', 403);
   const b = await body(c.req);
-  const v = (await c.q('select company co, phone ph, address ad, nuit, bonus_mode mode, ref_pct::float8 rp, ref_first::float8 rf from settings'))[0];
-  if (ce) { v.co = str(b.co, 'Empresa'); v.ph = opt(b.ph, 'Telefone', 40); v.ad = opt(b.ad, 'Morada', 160); v.nuit = opt(b.nuit, 'NUIT', 30); }
+  const v = (await c.q('select company co, phone ph, address ad, nuit, bonus_mode mode, ref_pct::float8 rp, ref_first::float8 rf, email em, map_url mp from settings'))[0];
+  if (ce) { v.co = str(b.co, 'Empresa'); v.ph = opt(b.ph, 'Telefone', 40); v.ad = opt(b.ad, 'Morada', 160); v.nuit = opt(b.nuit, 'NUIT', 30); v.em = opt(b.em, 'Email', 120); v.mp = opt(b.mp, 'Link do mapa', 500); if (v.mp && !/^https?:\/\//i.test(v.mp)) bad('O link do mapa deve começar por https://'); }
   if (cb) {
     if (!['venda', 'mes', 'ano'].includes(b.mode)) bad('Modo inválido');
     v.mode = b.mode; v.rp = r2(num(b.rp, 'Percentagem', 0, 100)); v.rf = r2(num(b.rf, 'Bónus', 0, 10000000));
   }
-  await c.q('update settings set company = $1, phone = $2, address = $3, nuit = $4, bonus_mode = $5, ref_pct = $6, ref_first = $7', [v.co, v.ph, v.ad, v.nuit, v.mode, v.rp, v.rf]);
+  await c.q('update settings set company = $1, phone = $2, address = $3, nuit = $4, bonus_mode = $5, ref_pct = $6, ref_first = $7, email = $8, map_url = $9', [v.co, v.ph, v.ad, v.nuit, v.mode, v.rp, v.rf, v.em, v.mp]);
   await audit(c, 'Atualizou as definições');
   return json({ ok: true });
 });
@@ -426,7 +434,7 @@ route('POST', '/api/orders', 'any', async (c) => {
   const id = await tx(c.pool, async (t) => {
     if (!(await t('select id from clients where id = $1', [cid]))[0]) bad('Cliente não encontrado', 404);
     const lines = await priceLines(t, items);
-    const o = (await t('insert into orders(client_id,created_by,address,note) values($1,$2,$3,$4) returning id', [cid, c.user.id, address, note]))[0].id;
+    const o = (await t('insert into orders(client_id,created_by,address,note,use_bonus) values($1,$2,$3,$4,$5) returning id', [cid, c.user.id, address, note, b.useBonus === true]))[0].id;
     for (const l of lines) await t('insert into order_items(order_id,product_id,name,qty,price) values($1,$2,$3,$4,$5)', [o, l.pid, l.name, l.qty, l.price]);
     await t('insert into audit_log(user_id,text) values($1,$2)', [c.user.id, `Pedido n.º ${o} registado`]);
     return o;
@@ -439,7 +447,7 @@ route('PUT', '/api/orders/:id', 'any', async (c) => {
   await tx(c.pool, async (t) => {
     await getOrder(t, c, id);
     const lines = await priceLines(t, items);
-    await t('update orders set address = $2, note = $3 where id = $1', [id, address, note]);
+    await t('update orders set address = $2, note = $3, use_bonus = $4 where id = $1', [id, address, note, b.useBonus === true]);
     await t('delete from order_items where order_id = $1', [id]);
     for (const l of lines) await t('insert into order_items(order_id,product_id,name,qty,price) values($1,$2,$3,$4,$5)', [id, l.pid, l.name, l.qty, l.price]);
     await t('insert into audit_log(user_id,text) values($1,$2)', [c.user.id, `Pedido n.º ${id} alterado`]);

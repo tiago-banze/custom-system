@@ -166,3 +166,10 @@ create table order_items(
 );
 create index on order_items(order_id);
 commit;
+
+-- ===== Migração 003 =====
+begin;
+alter table settings add column email text not null default '' check (char_length(email) <= 120);
+alter table settings add column map_url text not null default '' check (char_length(map_url) <= 500);
+alter table orders add column use_bonus boolean not null default false;
+commit;

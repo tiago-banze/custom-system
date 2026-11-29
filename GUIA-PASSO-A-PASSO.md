@@ -70,3 +70,8 @@ Se o sistema já está no ar com a versão anterior, faça nesta ordem:
 2. Logo a seguir, envie o código: `git add .` , `git commit -m "Area do cliente e pedidos"` , `git push`.
 3. A Cloudflare publica sozinha. Entre como dono e, em Bónus, defina a percentagem e o bónus fixo por indicação (começam em zero).
 Numa base nova (sem dados), o `schema.sql` já inclui tudo: não execute a migração.
+
+## 11. Atualização: acesso por código, contactos e localização
+1. Neon > SQL Editor: execute `db/migrations/003_contactos_localizacao.sql` (uma vez). Se ainda não executou a 002, execute primeiro a 002.
+2. `git add .` , `git commit -m "Acesso por codigo e contactos"` , `git push`.
+3. Entre como dono: em "Dados da empresa" preencha email e o link da localização (no Google Maps: Partilhar > Copiar link).
