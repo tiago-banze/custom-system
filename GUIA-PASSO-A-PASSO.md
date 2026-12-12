@@ -30,7 +30,8 @@ git push -u origin main
 2. No painel do projeto, clique em **Connect** e copie a connection string. Ela termina com `?sslmode=require`.
 3. Abra **SQL Editor**, cole todo o conteúdo de `db/schema.sql` e clique Run.
 4. Para a apresentação com dados de demonstração: cole e execute também `db/seed.sql`.
-   - Dono: `admin` / `Dono12345`. Vendedor: `vendedor` / `Vend12345`.
+   - Administrador: `MDGUEP` / `Guep89`. Vendedor: `VENDEDORGUEP` / `Vend89`. Cliente de exemplo: `C001` / `Cliente123`.
+   - São senhas curtas, só para a apresentação. Qualquer senha nova criada no sistema exige 8 caracteres ou mais.
 5. Para uso real (sem demonstração): execute só o `schema.sql`. No primeiro acesso ao site aparece o ecrã para criar o dono.
 
 ## 4. Testar no computador
@@ -75,3 +76,6 @@ Numa base nova (sem dados), o `schema.sql` já inclui tudo: não execute a migra
 1. Neon > SQL Editor: execute `db/migrations/003_contactos_localizacao.sql` (uma vez). Se ainda não executou a 002, execute primeiro a 002.
 2. `git add .` , `git commit -m "Acesso por codigo e contactos"` , `git push`.
 3. Entre como dono: em "Dados da empresa" preencha email e o link da localização (no Google Maps: Partilhar > Copiar link).
+
+## 12. Renomear para GUEP numa base que já está no ar
+No SQL Editor do Neon, execute `db/renomear_guep.sql`. Depois `git add .` , `git commit -m "GUEP SYSTEM"` , `git push`.
