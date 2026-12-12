@@ -25,14 +25,15 @@ git push -u origin main
 ```
 3. Se pedir login, entre pelo navegador. O ficheiro `.dev.vars` (com segredos) nunca é enviado: está no `.gitignore`.
 
-## 3. Criar a base de dados no Neon
+## 3. Criar a base de dados no Neon (base nova)
 1. neon.com > Create project. Escolha a região mais próxima de Moçambique disponível (normalmente Europa).
 2. No painel do projeto, clique em **Connect** e copie a connection string. Ela termina com `?sslmode=require`.
-3. Abra **SQL Editor**, cole todo o conteúdo de `db/schema.sql` e clique Run.
-4. Para a apresentação com dados de demonstração: cole e execute também `db/seed.sql`.
-   - Administrador: `MDGUEP` / `Guep89`. Vendedor: `VENDEDORGUEP` / `Vend89`. Cliente de exemplo: `C001` / `Cliente123`.
-   - São senhas curtas, só para a apresentação. Qualquer senha nova criada no sistema exige 8 caracteres ou mais.
-5. Para uso real (sem demonstração): execute só o `schema.sql`. No primeiro acesso ao site aparece o ecrã para criar o dono.
+3. Abra **SQL Editor** e execute, uma de cada vez, por esta ordem:
+   1. o conteúdo de `db/schema.sql` (cria tudo);
+   2. **um** destes: `db/seed.sql` (acessos GUEP e dados de exemplo, para apresentar) ou `db/seed_guep_vazio.sql` (só os acessos GUEP).
+4. Acessos criados: `MDGUEP` / `Guep89` (administrador), `VENDEDORGUEP` / `Vend89` (vendedor). O `seed.sql` traz ainda o cliente de exemplo `C001` / `Cliente123`.
+5. Numa base nova, NÃO execute as migrações 002 e 003 nem o `renomear_guep.sql`: o schema já as inclui.
+6. Novos vendedores: o administrador cria em Membros (por exemplo utilizador `VENDEDORGUEP2`, senha `Vend90`). A senha precisa de 6 ou mais caracteres.
 
 ## 4. Testar no computador
 1. `copy .dev.vars.example .dev.vars` (Mac/Linux: `cp`).
@@ -79,3 +80,8 @@ Numa base nova (sem dados), o `schema.sql` já inclui tudo: não execute a migra
 
 ## 12. Renomear para GUEP numa base que já está no ar
 No SQL Editor do Neon, execute `db/renomear_guep.sql`. Depois `git add .` , `git commit -m "GUEP SYSTEM"` , `git push`.
+
+## 13. Base de dados que já existe (o seu caso)
+No SQL Editor do Neon, cole e execute `db/atualizar_base_existente.sql`. Ele faz tudo de uma vez (migrações 002 e 003, logótipo, acessos da GUEP) e pode ser repetido sem erro.
+Depois confira: `select username, role, active from users order by id;` deve mostrar `mdguep` (dono) e `vendedorguep` (vendedor).
+Não use o schema.sql nem os seeds numa base que já existe.

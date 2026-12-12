@@ -22,7 +22,7 @@ const str = (v, n, min = 1, max = 120) => { if (typeof v !== 'string') bad(n + '
 const opt = (v, n, max) => (v == null || v === '' ? '' : str(v, n, 0, max));
 const num = (v, n, min, max) => { v = Number(v); if (!Number.isFinite(v) || v < min || v > max) bad(n + ' inválido'); return v; };
 const int = (v, n, min, max) => { v = num(v, n, min, max); if (!Number.isInteger(v)) bad(n + ' inválido'); return v; };
-const pass = (v) => { if (typeof v !== 'string' || v.length < 8 || v.length > 200) bad('A senha deve ter entre 8 e 200 caracteres'); return v; };
+const pass = (v) => { if (typeof v !== 'string' || v.length < 6 || v.length > 200) bad('A senha deve ter entre 6 e 200 caracteres'); return v; };
 const r2 = (x) => Math.round((x + Number.EPSILON) * 100) / 100;
 const json = (d, s = 200, h = {}) => new Response(JSON.stringify(d), { status: s, headers: { 'content-type': 'application/json; charset=utf-8', ...h } });
 const body = async (req) => { const t = await req.text(); if (t.length > 20000) bad('Pedido demasiado grande', 413); try { return JSON.parse(t || '{}'); } catch { bad('JSON inválido'); } };

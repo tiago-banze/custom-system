@@ -35,7 +35,7 @@ Pelo telemóvel use `http://IP-DO-PC:8787`.
 ## Segurança (o que já está feito)
 - Todas as consultas SQL usam parâmetros ($1, $2...), nunca texto concatenado: não há SQL injection.
 - Preços, totais, bónus e permissões são calculados e verificados no servidor. A página só mostra.
-- Senhas com PBKDF2-SHA256 (100 mil iterações, limite dos Workers), sal único, mínimo 8 caracteres.
+- Senhas com PBKDF2-SHA256 (100 mil iterações, limite dos Workers), sal único, mínimo 6 caracteres (recomenda-se mais).
 - Sessões com token aleatório, guardado só como hash, cookie HttpOnly, SameSite=Strict e Secure em HTTPS. Expiram em 12 horas de inatividade.
 - Bloqueio de login após 5 falhas por utilizador em 15 minutos, com resposta igual para utilizador inexistente.
 - Proteção CSRF (cabeçalho obrigatório e verificação de origem), CSP, HSTS, nosniff e frame-ancestors none.

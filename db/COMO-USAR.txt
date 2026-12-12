@@ -1,0 +1,15 @@
+BASE DE DADOS NOVA (Neon): execute no SQL Editor, por esta ordem:
+1. schema.sql           (cria tudo, já inclui as migrações 002 e 003)
+2. UM destes dois:
+   seed.sql             (acessos GUEP + clientes, produtos e vendas de exemplo, para apresentar)
+   seed_guep_vazio.sql  (acessos GUEP, sem dados de exemplo)
+
+NÃO execute numa base nova: migrations/002, migrations/003 e renomear_guep.sql.
+Esses três servem só para quem já tinha uma base criada com versões anteriores.
+
+Acessos: MDGUEP / Guep89 (administrador) e VENDEDORGUEP / Vend89 (vendedor).
+Novos membros: o administrador cria em Membros (utilizador de 3 a 32 letras/números, senha com 6 ou mais caracteres).
+
+BASE JÁ EXISTENTE (criada antes destas atualizações): execute SÓ o ficheiro atualizar_base_existente.sql
+no SQL Editor do Neon. Pode correr mais de uma vez sem dar erro, e não apaga dados.
+Depois confira com:  select username, role, active from users order by id;
